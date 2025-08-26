@@ -1,0 +1,335 @@
+# توضیحات کامل کد پروژه
+
+## بخش رمزنگاری (AES-256-GCM)
+
+این بخش یک سیستم رمزنگاری پیشرفته برای محافظت از داده‌های حساس پیاده‌سازی می‌کند. سیستم از الگوریتم AES-256-GCM استفاده می‌کند که یک الگوریتم رمزنگاری authenticated encryption با کلید 256 بیتی است.
+
+### مشتق‌سازی کلید (Key Derivation)
+
+```python
+def _derive_key(password: str, salt: bytes) -> bytes:
+    """مشتق‌سازی کلید 256 بیتی از گذرواژه با PBKDF2-HMAC-SHA256."""
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,            # 256-bit key
+        salt=salt,
+        iterations=200_000,   # تکرار بالا برای امنیت
+    )
+    return kdf.derive(password.encode("utf-8"))
+```
+
+این تابع یک کلید رمزنگاری 256 بیتی از گذرواژه ورودی تولید می‌کند. از الگوریتم PBKDF2-HMAC-SHA256 استفاده می‌شود که یک تابع مشتق‌سازی کلید مبتنی بر گذرواژه است. پارامتر salt که یک مقدار تصادفی 16 بایتی است، امنیت را افزایش می‌دهد و از حملات dictionary attack جلوگیری می‌کند. تعداد تکرارهای بالا (200,000) باعث می‌شود حملات brute-force بسیار زمان‌بر و پرهزینه شوند.
+
+### رمزنگاری داده‌ها
+
+```python
+def encrypt_bytes(plaintext: bytes, password: str) -> bytes:
+    """رمزنگاری داده با AES-256-GCM + هدر: MAGIC|salt(16)|nonce(12)|ciphertext+tag"""
+    salt = os.urandom(16)
+    key = _derive_key(password, salt)
+    aesgcm = AESGCM(key)
+    nonce = os.urandom(12)
+    ciphertext = aesgcm.encrypt(nonce, plaintext, None)
+    return MAGIC + salt + nonce + ciphertext
+```
+
+این تابع داده‌های ورودی را با استفاده از الگوریتم AES-256-GCM رمزنگاری می‌کند. ساختار خروجی به صورت زیر است:
+
+- **MAGIC (4 بایت)**: یک شناسه ثابت (b"ASE1") برای تشخیص فرمت فایل رمزنگاری شده
+- **salt (16 بایت)**: مقدار تصادفی برای مشتق‌سازی کلید
+- **nonce (12 بایت)**: مقدار یکبارمصرف برای الگوریتم GCM
+- **ciphertext**: داده‌های رمزنگاری شده به همراه تگ اعتبارسنجی (16 بایت)
+
+الگوریتم GCM هم محرمانگی و هم authenticity داده‌ها را تضمین می‌کند.
+
+### رمزگشایی داده‌ها
+
+```python
+def decrypt_bytes(blob: bytes, password: str) -> bytes:
+    """بازگشایی داده رمزنگاری‌شده با هدر استاندارد بالا."""
+    if not blob.startswith(MAGIC) or len(blob) < len(MAGIC) + 16 + 12 + 16:
+        raise ValueError("فرمت فایل رمزنگاری‌شده معتبر نیست.")
+    offset = len(MAGIC)
+    salt = blob[offset:offset+16]
+    offset += 16
+    nonce = blob[offset:offset+12]
+    offset += 12
+    ciphertext = blob[offset:]
+    key = _derive_key(password, salt)
+    aesgcm = AESGCM(key)
+    return aesgcm.decrypt(nonce, ciphertext, None)
+```
+
+این تابع داده‌های رمزنگاری شده را رمزگشایی می‌کند. ابتدا ساختار داده را بررسی کرده و سپس بخش‌های مختلف را جدا می‌کند. اگر ساختار معتبر نباشد یا اندازه داده کافی نباشد، خطا ایجاد می‌شود. سپس با استفاده از salt استخراج شده و گذرواژه، کلید مجدداً مشتق می‌شود و عملیات رمزگشایی انجام می‌شود.
+
+### توابع ذخیره و بارگذاری امن
+
+```python
+def secure_save_pickle(obj, filename: str):
+    data = pickle.dumps(obj)
+    enc = encrypt_bytes(data, AES_PASSWORD)
+    with open(filename, "wb") as f:
+        f.write(enc)
+
+def secure_load_pickle(filename: str):
+    with open(filename, "rb") as f:
+        enc = f.read()
+    data = decrypt_bytes(enc, AES_PASSWORD)
+    return pickle.loads(data)
+```
+
+این توابع به ترتیب برای ذخیره و بارگذاری امن اشیا پایتون استفاده می‌شوند. داده‌ها ابتدا توسط pickle سریالایز شده، سپس رمزنگاری می‌شوند و در نهایت در فایل ذخیره می‌گردند. این مکانیزم از محرمانگی داده‌ها حتی در صورت دسترسی فیزیکی به فایل‌ها محافظت می‌کند.
+
+```python
+def secure_save_faiss_index(index: faiss.Index, filename: str):
+    serialized = faiss.serialize_index(index)  # bytes
+    enc = encrypt_bytes(serialized, AES_PASSWORD)
+    with open(filename, "wb") as f:
+        f.write(enc)
+
+def secure_load_faiss_index(filename: str) -> faiss.Index:
+    with open(filename, "rb") as f:
+        enc = f.read()
+    serialized = decrypt_bytes(enc, AES_PASSWORD)
+    index = faiss.deserialize_index(serialized)
+    return index
+```
+
+این توابع مخصوص ایندکس‌های FAISS طراحی شده‌اند. ایندکس FAISS ابتدا توسط کتابخانه faiss سریالایز شده (تبدیل به بایت می‌شود)، سپس رمزنگاری شده و در فایل ذخیره می‌گردد. این کار از مدل‌های embedding که حاصل پردازش سنگین هستند محافظت می‌کند.
+
+## بخش پردازش داده‌ها و مدل‌سازی
+
+### بارگذاری مدل Sentence Transformer
+
+```python
+def load_or_download_model():
+    timings = {}
+    memory = {}
+    start = time.time()
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    print(f"⚙️  Device selected: {device.upper()}")
+    memory['before_model'] = get_memory_usage()
+
+    if os.path.exists(model_dir):
+        print("✅ Loading model from local folder...")
+        model = SentenceTransformer(model_dir, device=device)
+    else:
+        print("⬇️ Downloading model from HuggingFace and saving...")
+        model = SentenceTransformer(model_name, device=device)
+        model.save(model_dir)
+    
+    timings['model_load'] = time.time() - start
+    memory['after_model'] = get_memory_usage()
+    print(f"⏱️  Model loaded in {timings['model_load']:.2f} seconds")
+    save_results([{'model_load_time': timings['model_load'], 'memory_before': memory['before_model'], 'memory_after': memory['after_model']}], 'initial_processing.csv')
+    return model, timings, memory
+```
+
+این تابع مدل SentenceTransformer را بارگذاری می‌کند. مدل‌های Sentence Transformer برای تولید embeddingهای باکیفیت از متون طراحی شده‌اند. این تابع به صورت هوشمندانه عمل می‌کند:
+
+1. **تشخیص دستگاه**: بررسی می‌کد که آیا GPU در دسترس است یا خیر و مدل را روی دستگاه مناسب بارگذاری می‌کند.
+
+2. **مدل محلی یا دانلودی**: اگر مدل از قبل به صورت محلی وجود داشته باشد، از نسخه محلی استفاده می‌کند در غیر این صورت مدل را از HuggingFace دانلود کرده و ذخیره می‌کند.
+
+3. **مانیتورینگ**: زمان بارگذاری و مصرف حافظه را اندازه‌گیری و ذخیره می‌کند.
+
+مدل استفاده شده (`paraphrase-multilingual-MiniLM-L12-v2`) یک مدل چندزبانه است که می‌تواند متون به زبان‌های مختلف را به بردارهای معنایی تبدیل کند.
+
+### پردازش فایل XML
+
+```python
+def parse_xml(file_path):
+    start = time.time()
+    memory_before = get_memory_usage()
+    tree = ET.parse(file_path)
+    root = tree.getroot()
+    books = []
+    titles = []
+    for book in root.findall('book'):
+        title = book.find('title').text if book.find('title') is not None else ''
+        author = book.find('author').text if book.find('author') is not None else ''
+        books.append((title, author))
+        titles.append(title)
+    timings = {'xml_parse': time.time() - start}
+    memory = {'xml_parse': get_memory_usage() - memory_before}
+    print(f"⏱️  XML parsed in {timings['xml_parse']:.2f} seconds")
+    save_results([{'xml_parse_time': timings['xml_parse'], 'memory_used': memory['xml_parse']}], 'xml_parsing.csv')
+    return books, titles, timings, memory
+```
+
+این تابع فایل XML حاوی اطلاعات کتاب‌ها را پردازش می‌کند. ساختار XML باید شامل المان‌های `<book>` باشد که هر کدام دارای المان‌های `<title>` و `<author>` هستند. برای هر کتاب، عنوان و نویسنده استخراج شده و در لیست‌های جداگانه ذخیره می‌شوند. این تابع همچنین عملکرد خود را از نظر زمانی و حافظه‌ای پایش می‌کند.
+
+### تولید امبدینگ‌ها
+
+```python
+def get_embeddings(texts, model):
+    start = time.time()
+    memory_before = get_memory_usage()
+    embeddings = model.encode(texts, show_progress_bar=True)
+    timings = {'embeddings': time.time() - start}
+    memory = {'embeddings': get_memory_usage() - memory_before}
+    print(f"⏱️  Embeddings generated in {timings['embeddings']:.2f} seconds")
+    save_results([{'embeddings_time': timings['embeddings'], 'memory_used': memory['embeddings']}], 'embeddings_generation.csv')
+    return embeddings, timings, memory
+```
+
+این تابع با استفاده از مدل SentenceTransformer، امبدینگ‌های برداری برای عناوین کتاب‌ها تولید می‌کند. امبدینگ‌ها نمایش عددی متون هستند که معنای آن‌ها را در فضای برداری چندبعدی حفظ می‌کنند. این بردارها دارای ویژگی‌های زیر هستند:
+
+- **چندبعدی**: معمولاً 384 یا 768 بعدی
+- **معنایی**: متون با معانی مشابه، بردارهای نزدیک به هم دارند
+- **چندزبانه**: قادر به پردازش زبان‌های مختلف هستند
+
+### ساخت ایندکس FAISS
+
+```python
+def build_faiss_index(embeddings):
+    start = time.time()
+    memory_before = get_memory_usage()
+    dim = embeddings.shape[1]
+    index = faiss.IndexFlatL2(dim)
+    index.add(embeddings)
+    timings = {'faiss_index': time.time() - start}
+    memory = {'faiss_index': get_memory_usage() - memory_before}
+    print(f"⏱️  FAISS index built in {timings['faiss_index']:.2f} seconds")
+    save_results([{'faiss_index_time': timings['faiss_index'], 'memory_used': memory['faiss_index']}], 'faiss_indexing.csv')
+    return index, timings, memory
+```
+
+این تابع یک ایندکس FAISS از نوع L2 (فاصله اقلیدسی) ایجاد می‌کند و تمام امبدینگ‌ها را به آن اضافه می‌کند. FAISS (Facebook AI Similarity Search) یک کتابخانه بهینه شده برای جستجوی شباهت در فضای برداری با ابعاد بالا است. ویژگی‌های این ایندکس:
+
+- **سریع**: قادر به جستجوی میان میلیون‌ها بردار در کسری از ثانیه
+- **بهینه**: از تکنیک‌های بهینه سازی حافظه و محاسبات استفاده می‌کند
+- **مقیاس‌پذیر**: قابلیت گسترش به مجموعه داده‌های بسیار بزرگ را دارد
+
+### ذخیره‌سازی در پایگاه داده
+
+```python
+def save_to_database(titles):
+    start = time.time()
+    memory_before = get_memory_usage()
+    conn = sqlite3.connect(db_file)
+    c = conn.cursor()
+    
+    # Create regular table
+    c.execute("CREATE TABLE IF NOT EXISTS books (id INTEGER PRIMARY KEY, text TEXT)")
+    c.execute("DELETE FROM books")
+    
+    # Check if FTS5 is available
+    fts_available = False
+    try:
+        c.execute("SELECT * FROM sqlite_master WHERE type='table' AND name='books_fts'")
+        if c.fetchone() is None:
+            c.execute("CREATE VIRTUAL TABLE books_fts USING fts5(text)")
+        fts_available = True
+        print("✅ FTS5 table created successfully")
+    except sqlite3.OperationalError as e:
+        print(f"⚠️ FTS5 not available: {e}. Falling back to LIKE-based search.")
+    
+    # Populate tables
+    for title in titles:
+        c.execute("INSERT INTO books (text) VALUES (?)", (title,))
+        if fts_available:
+            c.execute("INSERT INTO books_fts (text) VALUES (?)", (title,))
+    
+    conn.commit()
+    conn.close()
+    timings = {'database_save': time.time() - start}
+    memory = {'database_save': get_memory_usage() - memory_before}
+    save_results([{'database_save_time': timings['database_save'], 'memory_used': memory['database_save']}], 'database_save.csv')
+    return timings, memory, fts_available
+```
+
+این تابع عناوین کتاب‌ها را در یک پایگاه داده SQLite ذخیره می‌کند. دو جدول ایجاد می‌شود:
+
+1. **جدول معمولی `books`**: برای ذخیره ساده داده‌ها
+2. **جدول مجازی `books_fts`**: برای جستجوی متنی پیشرفته با استفاده از FTS5
+
+FTS5 (Full Text Search version 5) یک موتور جستجوی متنی کامل در SQLite است که امکان جستجوی سریع و پیشرفته در متون را فراهم می‌کند. اگر FTS5 در دسترس نباشد، سیستم به جستجوی مبتنی بر LIKE بازمی‌گردد.
+
+### جستجوی سنتی
+
+```python
+def traditional_xml_search(query, fts_available):
+    start = time.time()
+    memory_before = get_memory_usage()
+    conn = sqlite3.connect(db_file)
+    c = conn.cursor()
+    results = []
+    
+    if fts_available:
+        try:
+            c.execute("SELECT text FROM books_fts WHERE text MATCH ?", (query,))
+            results = [(row[0], None, None) for row in c.fetchall()]
+        except sqlite3.OperationalError as e:
+            print(f"⚠️ FTS search failed: {e}. Using LIKE-based search.")
+            fts_available = False
+    
+    if not fts_available:
+        c.execute("SELECT text FROM books WHERE text LIKE ?", (f'%{query}%',))
+        results = [(row[0], None, None) for row in c.fetchall()]
+    
+    conn.close()
+    timings = {'traditional_search': time.time() - start}
+    memory = {'traditional_search': get_memory_usage() - memory_before}
+    save_results([{'traditional_search_time': timings['traditional_search'], 'memory_used': memory['traditional_search']}], 'traditional_search.csv')
+    return results, timings, memory
+```
+
+این تابع جستجوی سنتی مبتنی بر متن را انجام می‌دهد. دو روش جستجو پشتیبانی می‌شود:
+
+1. **جستجوی FTS5**: اگر در دسترس باشد، از قابلیت جستجوی کامل متنی استفاده می‌کند که بسیار کارآمدتر و قوی‌تر است.
+
+2. **جستجوی LIKE**: اگر FTS5 در دسترس نباشد، از جستجوی مبتنی بر LIKE استفاده می‌کند که کندتر اما سازگارتر است.
+
+## گردش کلی برنامه
+
+برنامه به صورت زیر اجرا می‌شود:
+
+1. **بارگذاری مدل**: مدل SentenceTransformer از حافظه محلی یا HuggingFace بارگذاری می‌شود.
+
+2. **بررسی داده‌های موجود**: اگر ایندکس و داده‌های از قبل ذخیره شده وجود داشته باشد، آن‌ها را به صورت رمزگشایی شده بارگذاری می‌کند.
+
+3. **پردازش داده‌های جدید**: اگر داده‌های ذخیره شده وجود نداشته باشد:
+   - فایل XML پردازش می‌شود
+   - امبدینگ‌ها تولید می‌شوند
+   - ایندکس FAISS ساخته می‌شود
+   - داده‌ها در پایگاه داده ذخیره می‌شوند
+   - تمام داده‌ها به صورت رمزنگاری شده ذخیره می‌شوند
+
+4. **پردازش کوئری‌ها**: برای هر کوئری:
+   - جستجوی معنایی با استفاده از FAISS انجام می‌شود
+   - جستجوی سنتی با استفاده از SQLite انجام می‌شود
+   - نتایج مقایسه و نمایش داده می‌شوند
+
+5. **ذخیره نتایج**: تمام نتایج و معیارهای عملکرد در فایل‌های CSV ذخیره می‌شوند.
+
+### جستجوی معنایی
+
+```python
+# تولید امبدینگ برای کوئری ورودی
+query_embedding = model.encode([query])
+
+# جستجو در ایندکس FAISS
+D, I = index.search(np.array(query_embedding), k=20)
+
+# پردازش نتایج
+top_results = []
+for idx in I[0]:
+    # تبدیل فاصله اقلیدسی به شباهت کسینوسی (تقریبی)
+    sim = 1 - (D[0][np.where(I[0] == idx)[0][0]] / 2)
+    if sim >= res_sim:  # بررسی آستانه شباهت
+        title, author = books[idx]
+        top_results.append((title, author, sim))
+```
+
+در این بخش جستجوی معنایی انجام می‌شود:
+
+1. **تولید امبدینگ**: برای کوئری ورودی یک امبدینگ تولید می‌شود.
+
+2. **جستجوی FAISS**: با استفاده از ایندکس FAISS، نزدیک‌ترین همسایه‌ها در فضای برداری پیدا می‌شوند. پارامتر k=20 مشخص می‌کند که 20 نتیجه نزدیک‌تر برگردانده شود.
+
+3. **تبدیل فاصله**: فاصله اقلیدسی به شباهت کسینوسی تبدیل می‌شود. این تبدیل تقریبی است ولی برای مقاصد مقایسه کافی است.
+
+4. **فیلتر نتایج**: نتایجی که شباهت آن‌ها از آستانه تعیین شده (0.6) بیشتر است، انتخاب می‌شوند.
+
+این سیستم با ترکیب تکنیک‌های پیشرفته پردازش زبان طبیعی، جستجوی شباهت برداری و رمزنگاری امن، یک پلتفرم جامع برای جستجوی معنایی کتاب‌ها ارائه می‌دهد که هم از نظر دقت و هم از نظر امنیت در سطح بالایی قرار دارد.
